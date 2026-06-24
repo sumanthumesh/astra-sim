@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import yaml
+import shutil
 
 from typing import Dict,List,Tuple,Set,Optional
 
@@ -70,6 +71,8 @@ def create_system_file(npu_counts:List[int], output_filename:str, astrasim_root:
     #Disable per-NPU local memory trace dumps (avoids local_mem_trace.<id>.json files)
     template_json["track-local-mem"] = 0
     template_json.pop("local-mem-trace-filename", None)
+    
+    template_json["active-chunks-per-dimension"] = 1
 
     #Replace the following fields
     fields_to_replace = ["all-reduce-implementation", "all-gather-implementation", "reduce-scatter-implementation", "all-to-all-implementation"]
@@ -205,6 +208,8 @@ if __name__ == "__main__":
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
         trace_files, comm_group_file = generate_stage_trace(config, stage_root, output_dir, trace_name)
+        #Copy the config to this new location
+        shutil.copy(config_filename, os.path.join(output_dir, os.path.basename(config_filename)))
     else:    
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
