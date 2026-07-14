@@ -29,3 +29,7 @@ build/astra_htsim/build/
 
 # runs
 runs
+
+# Scripts folder
+scripts/*.json
+scripts/*_temp.sh
