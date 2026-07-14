@@ -70,6 +70,7 @@ def create_system_file(npu_counts:List[int], output_filename:str, astrasim_root:
 
     #Disable per-NPU local memory trace dumps (avoids local_mem_trace.<id>.json files)
     template_json["track-local-mem"] = 0
+    # template_json["trace-enabled"] = 1
     template_json.pop("local-mem-trace-filename", None)
     
     template_json["active-chunks-per-dimension"] = 1
