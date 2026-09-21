@@ -14,7 +14,9 @@
 #include "clock.h"
 #include "mtcp.h"
 #include "loggers.h"
+#include "topology.h"
 #include "fat_tree_topology.h"
+#include "edgelist_topology.h"
 
 namespace HTSim {
 
@@ -58,32 +60,17 @@ class HTSimProtoTcp final : public HTSimSession::HTSimSessionImpl {
         vector<const Route*>*** net_paths;
         int* is_dest;
 
+        // Fat-tree topology file (-topo), as before.
         char* topo_file = NULL;
 
-        #ifdef FAT_TREE
-        std::unique_ptr<FatTreeTopology> top;
-        #endif
+        // Arbitrary topology loaded from an edgelist (-edgelist).  Mutually
+        // exclusive with topo_file.
+        char* edgelist_file = NULL;
+        uint32_t max_paths = DEFAULT_MAX_PATHS;
 
-        #ifdef OV_FAT_TREE
-        std::unique_ptr<OversubscribedFatTreeTopology> top;
-        #endif
-
-        #ifdef MH_FAT_TREE
-        std::unique_ptr<MultihomedFatTreeTopology> top;
-        #endif
-
-        #ifdef STAR
-        std::unique_ptr<StarTopology> top;
-        #endif
-
-        #ifdef BCUBE
-        std::unique_ptr<BCubeTopology> top;
-        #endif
-
-        #ifdef VL2
-        std::unique_ptr<VL2Topology> top;
-        #endif
-
+        // Held as the base class so either topology kind can be used.  The
+        // frontend only ever needs no_of_nodes() and get_paths().
+        std::unique_ptr<Topology> top;
 };
 
 } // namespace HTSim

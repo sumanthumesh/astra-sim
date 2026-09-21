@@ -26,6 +26,16 @@
 static FirstFit* ff = NULL;
 static size_t subflow_count = 1;
 
+// Seed for htsim's RNG, which drives per-flow path selection.  Fixed by
+// default so runs are reproducible; override with -seed to sample different
+// path assignments.
+static unsigned int rand_seed = 1;
+
+// Simulated time at which htsim gives up.  A workload that needs longer than
+// this finishes partially and HTSimMain reports "Simulation timed out";
+// override with -endtime.
+static double endtime_sec = 4.0;
+
 #define USE_FIRST_FIT 0
 #define FIRST_FIT_INTERVAL 100
 
@@ -52,7 +62,6 @@ static void print_path(std::ofstream &paths,const Route* rt){
 
 // Impl constructor that loads config for session
 HTSimProtoTcp::HTSimProtoTcp(const HTSim::tm_info* const tm, int argc, char** argv) {
-    eventlist.setEndtime(timeFromSec(4));
     c = std::make_unique<Clock>(timeFromSec(50 / 100.), eventlist);
     no_of_nodes = tm->nodes;
     linkspeed = speedFromMbps((double)HOST_NIC);
@@ -73,9 +82,22 @@ HTSimProtoTcp::HTSimProtoTcp(const HTSim::tm_info* const tm, int argc, char** ar
             no_of_nodes = atoi(argv[i+1]);
             std::cout << "no_of_nodes "<<no_of_nodes << std::endl;
             i++;
+        } else if (!strcmp(argv[i], "-endtime")) {
+            endtime_sec = atof(argv[i + 1]);
+            i++;
+        } else if (!strcmp(argv[i], "-seed")) {
+            rand_seed = (unsigned int)strtoul(argv[i + 1], NULL, 10);
+            i++;
         } else if (!strcmp(argv[i], "-topo")) {
             topo_file = argv[i + 1];
             cout << "FatTree topology input file: " << topo_file << endl;
+            i++;
+        } else if (!strcmp(argv[i], "-edgelist")) {
+            edgelist_file = argv[i + 1];
+            cout << "Edgelist topology input file: " << edgelist_file << endl;
+            i++;
+        } else if (!strcmp(argv[i], "-max_paths")) {
+            max_paths = (uint32_t)atoi(argv[i + 1]);
             i++;
         } else if (!strcmp(argv[i], "UNCOUPLED"))
             algo = UNCOUPLED;
@@ -99,7 +121,11 @@ HTSimProtoTcp::HTSimProtoTcp(const HTSim::tm_info* const tm, int argc, char** ar
 
         i++;
     }
-    srand(time(NULL));
+    eventlist.setEndtime(timeFromSec(endtime_sec));
+    std::cout << "Simulation endtime " << endtime_sec << "s" << std::endl;
+
+    srand(rand_seed);
+    std::cout << "Using RNG seed " << rand_seed << std::endl;
 
     std::cout << "Using subflow count " << subflow_count << std::endl;
     std::cout << "requested nodes " << no_of_nodes << std::endl;
@@ -135,44 +161,39 @@ HTSimProtoTcp::HTSimProtoTcp(const HTSim::tm_info* const tm, int argc, char** ar
     }
 #endif
 
-#ifdef FAT_TREE
-
-if (topo_file) {
-
-    FatTreeTopology* top_ = FatTreeTopology::load(topo_file, qlf.get(), eventlist, memFromPkt(8),
-    RANDOM, FAIR_PRIO);
-    top = std::unique_ptr<FatTreeTopology>(top_);
-
-    if (top->no_of_nodes() != no_of_nodes) {
-        std::cerr << "Mismatch between connection matrix (" << no_of_nodes
-        << " nodes) and topology (" << top->no_of_nodes() << " nodes)" << endl;
+    // Topology selection.  The two file-based forms are mutually exclusive;
+    // with neither, fall back to a fat-tree generated from the node count.
+    // (The #ifdef ladder that used to live here selected between topology
+    // classes at compile time.  It was dead - only FAT_TREE was ever defined,
+    // by fat_tree_topology.h itself, and no other topology .cpp was built.)
+    if (topo_file && edgelist_file) {
+        std::cerr << "Specify at most one of -topo and -edgelist" << endl;
         exit(1);
     }
-} else {
-        top = std::make_unique<FatTreeTopology>(no_of_nodes, linkspeed, memFromPkt(8), qlf.get(), &eventlist,ff,RANDOM,0);
+
+    if (edgelist_file) {
+        EdgelistTopology* top_ = EdgelistTopology::load(edgelist_file, qlf.get(), eventlist,
+                                                        memFromPkt(8), RANDOM, FAIR_PRIO);
+        top_->set_max_paths(max_paths);
+        std::cout << "Using up to " << max_paths << " path(s) per host pair" << std::endl;
+        top = std::unique_ptr<Topology>(top_);
+    } else if (topo_file) {
+        FatTreeTopology* top_ = FatTreeTopology::load(topo_file, qlf.get(), eventlist, memFromPkt(8),
+                                                      RANDOM, FAIR_PRIO);
+        top = std::unique_ptr<Topology>(top_);
+    } else {
+        top = std::make_unique<FatTreeTopology>(no_of_nodes, linkspeed, memFromPkt(8), qlf.get(),
+                                                &eventlist, ff, RANDOM, 0);
     }
-#endif
 
-#ifdef OV_FAT_TREE
-    top = std::make_unique<OversubscribedFatTreeTopology>(logfile.get(), &eventlist,ff);
-#endif
+    // Only meaningful for the file-based topologies: the generated fat-tree is
+    // built from no_of_nodes and may legitimately round it up.
+    if ((topo_file || edgelist_file) && top->no_of_nodes() != no_of_nodes) {
+        std::cerr << "Mismatch between connection matrix (" << no_of_nodes
+                  << " nodes) and topology (" << top->no_of_nodes() << " nodes)" << endl;
+        exit(1);
+    }
 
-#ifdef MH_FAT_TREE
-    top = std::make_unique<MultihomedFatTreeTopology>(logfile.get(), &eventlist,ff);
-#endif
-
-#ifdef STAR
-    top = std::make_unique<StarTopology>(logfile.get(), &eventlist,ff);
-#endif
-
-#ifdef BCUBE
-    top = std::make_unique<BCubeTopology>(logfile.get(),&eventlist,ff);
-    std::cout << "BCUBE " << K << std::endl;
-#endif
-
-#ifdef VL2
-    top = std::make_unique<VL2Topology>(logfile.get(),&eventlist,ff);
-#endif
     no_of_nodes = top->no_of_nodes();
     std::cout << "actual nodes " << no_of_nodes << std::endl;
 
@@ -216,11 +237,9 @@ void HTSimProtoTcp::schedule_htsim_event(FlowInfo flow, int flow_id) {
     tot_subs += crt_subflow_count;
     cnt_con++;
 
+    // Subflows are capped by the number of available paths: with one path,
+    // -sub buys nothing.
     it_sub = crt_subflow_count > net_paths[src][dst]->size()?net_paths[src][dst]->size():crt_subflow_count;
-
-#ifdef MH_FAT_TREE
-    int use_all = it_sub==net_paths[src][dst]->size();
-#endif
 
     for (uint32_t inter = 0; inter < it_sub; inter++) {
         tcpSrc = new TcpSrc(NULL, NULL, eventlist);
@@ -240,51 +259,19 @@ void HTSimProtoTcp::schedule_htsim_event(FlowInfo flow, int flow_id) {
         logfile->writeName(*tcpSnk);
 
         tcpRtxScanner->registerTcp(*tcpSrc);
-        size_t choice = 0;
 
-#ifdef FAT_TREE
-        choice = rand()%net_paths[src][dst]->size();
-#endif
+        // A path is drawn once here and fixed for the life of the flow, so all
+        // packets of a flow follow the same route - flow-level spreading, as
+        // ECMP does, not packet spraying.  With subflow_count == 1 this also
+        // caps a single message at the bandwidth of one path.
+        // TODO: revisit if we need a message to stripe across several paths
+        // (multi-rail / multi-QP); that means subflow_count > 1, or per-packet
+        // path selection, which this source-routed design does not support.
+        // All paths for a pair are interchangeable (equal-cost for the
+        // edgelist topology, equal-length for the fat-tree), so a uniform draw
+        // is the whole selection policy.  Deterministic given -seed.
+        size_t choice = rand() % net_paths[src][dst]->size();
 
-#ifdef OV_FAT_TREE
-        choice = rand()%net_paths[src][dst]->size();
-#endif
-
-#ifdef MH_FAT_TREE
-        if (use_all)
-            choice = inter;
-        else
-            choice = rand()%net_paths[src][dst]->size();
-#endif
-
-#ifdef VL2
-        choice = rand()%net_paths[src][dst]->size();
-#endif
-
-#ifdef STAR
-        choice = 0;
-#endif
-
-#ifdef BCUBE
-        //choice = inter;
-
-        int min = -1, max = -1,minDist = 1000,maxDist = 0;
-        if (subflow_count==1){
-            //find shortest and longest path
-            for (uint32_t dd=0;dd<net_paths[src][dst]->size();dd++){
-                if (net_paths[src][dst]->at(dd)->size()<minDist){
-                    minDist = net_paths[src][dst]->at(dd)->size();
-                    min = dd;
-                }
-                if (net_paths[src][dst]->at(dd)->size()>maxDist){
-                    maxDist = net_paths[src][dst]->at(dd)->size();
-                    max = dd;
-                }
-            }
-            choice = min;
-        } else
-            choice = rand()%net_paths[src][dst]->size();
-#endif
         if (choice>=net_paths[src][dst]->size()){
             printf("Weird path choice %lu out of %lu\n",choice,net_paths[src][dst]->size());
             exit(1);
